@@ -600,11 +600,16 @@ class RadialMenu(QWidget):
             p.setFont(f)
             self._text(p, QRectF(pt.x() - 30, pt.y() - 24, 60, 24), it.glyph, col, shadow_col,
                        Qt.AlignHCenter | Qt.AlignBottom)
-            f.setPixelSize(10)
             f.setBold(True)
-            f.setLetterSpacing(QFont.AbsoluteSpacing, 0.7)
+            f.setLetterSpacing(QFont.AbsoluteSpacing, 0.3)
+            # as large as fits across the petal (narrower the more petals there are)
+            room = 2 * r * math.sin(math.radians(180 / max(3, len(self.items)))) - 14
+            for px in range(14, 9, -1):
+                f.setPixelSize(px)
+                if QFontMetricsF(f).horizontalAdvance(it.label.upper()) <= room:
+                    break
             p.setFont(f)
-            self._text(p, QRectF(pt.x() - 42, pt.y() + 1, 84, 16), it.label.upper(), col, shadow_col)
+            self._text(p, QRectF(pt.x() - 50, pt.y() + 1, 100, 20), it.label.upper(), col, shadow_col)
         else:
             f.setPixelSize(int(14 + 2 * h))
             f.setBold(True)
