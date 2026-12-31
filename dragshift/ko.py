@@ -157,6 +157,7 @@ RULES = [
     (r"Max (\d+) px", r"최대 \1 px"),
     (r"Press (.+)", r"\1 키를 누르세요"),
     (r"Tap (.+) again", r"\1 키를 한 번 더 누르면"),
+    (r"Tap (.+) for (Convert|Tools)", lambda m: f"{m[1]} 한 번 더: {tr(m[2])}"),
     (r"Drag any file, then press (.+)\.", r"파일을 끌다가 \1 키를 누르세요."),
     (r"Drag any file and press (.+)\. It lives in the tray\.", r"파일을 끌다가 \1 키를 누르세요. 메뉴 막대에 있어요."),
     (r"DragShift — press (.+) while dragging a file", r"DragShift — 파일을 끌면서 \1 키를 누르세요"),

@@ -153,3 +153,59 @@ def test_resting_on_hub_never_flips_ring(monkeypatch):
         assert menu.ring_idx == 0
     menu.next_ring()          # tapping Shift still flips
     assert menu.ring_idx == 1
+
+
+@pytest.fixture
+def menu(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)   # no GUI libraries
+    from PySide6.QtWidgets import QApplication
+    from dragshift.radial import Item, RadialMenu
+    app = QApplication.instance() or QApplication([])
+    rings = {"Convert": [Item(str(i)) for i in range(9)], "Tools": [Item(str(i)) for i in range(7)]}
+    m = RadialMenu(lambda paths: rings, lambda paths: "2.0 MB")
+    m._test_app = app
+    yield m
+    m.close_menu()
+
+
+def _drop(menu, start, *moves):
+    """Open during a drag at screen point `start`, move by each offset, drop. -> activated labels"""
+    from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+    got = []
+    menu.activated.connect(lambda item, paths: got.append(item.label))
+    menu.popup(start)
+    md = QMimeData()
+    md.setUrls([QUrl.fromLocalFile("/tmp/a.jpg")])
+    pos = QPointF(start - menu.pos())
+    args = (Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)
+    menu.dragEnterEvent(QDragEnterEvent(pos.toPoint(), *args))
+    for dx, dy in moves:
+        pos += QPointF(dx, dy)
+        menu.dragMoveEvent(QDragMoveEvent(pos.toPoint(), *args))
+    menu.dropEvent(QDropEvent(pos, *args))
+    menu._test_app.processEvents()
+    return got
+
+
+def test_edge_popup_needs_movement_before_selecting(menu):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QGuiApplication
+    g = QGuiApplication.primaryScreen().geometry()
+    edge = QPoint(g.right() - 80, g.center().y())      # wheel is pushed left: opens on a petal
+    assert _drop(menu, edge, (2, 1)) == []             # let go straight away: nothing converts
+    assert _drop(menu, edge, (-20, 0), (-20, 0)) == ["2"]
+
+
+def test_centred_popup_selects_immediately(menu):
+    from PySide6.QtGui import QGuiApplication
+    assert _drop(menu, QGuiApplication.primaryScreen().geometry().center(), (0, -100)) == ["0"]
+
+
+def test_glass_is_ready_before_first_paint(menu):
+    menu._raw_backdrop = Image.new("RGB", (400, 400), (40, 90, 120))
+    menu._load(["/tmp/a.jpg"])
+    assert not menu.liquid[9].isNull()
+    menu.next_ring()
+    assert not menu.liquid[7].isNull()

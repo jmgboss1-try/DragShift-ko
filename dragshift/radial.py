@@ -1,19 +1,20 @@
 """The radial drop menu that pops up under the cursor while you Shift+drag a file.
 
-Rendering: the moment the menu opens we snapshot the screen behind it; a worker thread then
-refracts that snapshot through the menu's shape (see liquid.py). Until that's ready (~60 ms)
-a cheap frosted version is drawn, so the menu still appears instantly."""
+Rendering: just before the menu opens we snapshot the screen behind it and refract that
+snapshot through the menu's shape (see liquid.py). The shapes never change, so they are
+computed once (warm_up) and a render takes ~20 ms: quick enough to finish before the first
+paint. The frosted version is only for when the screen can't be captured."""
 from __future__ import annotations
 
+import functools
 import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import (QEasingCurve, QObject, QPoint, QPointF, QRectF, QRunnable, Qt,
-                            QThreadPool, QTimer, QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QCursor, QFont, QGuiApplication, QImage, QPainter,
+from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QRectF, Qt, QTimer, QVariantAnimation, Signal)
+from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QGuiApplication, QImage, QPainter,
                            QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import QWidget
 
@@ -34,6 +35,8 @@ SIZE = 400          # window size (room for shadow + hover pop)
 R_OUT = 158         # outer radius of petals
 R_IN = 60           # inner radius of petals
 R_HUB = 50          # hub radius
+CAPTION_H = 24      # pill under the wheel: file size + how to flip rings
+WAKE_PX = 36        # see RadialMenu._gate
 GAP_DEG = 3.2
 CORNER = 10
 
@@ -56,36 +59,32 @@ def angles(n: int, i: int) -> tuple[float, float]:
     return start + GAP_DEG / 2, start + span - GAP_DEG / 2
 
 
-# ---------------------------------------------------------------- background render
-class _RenderSig(QObject):
-    done = Signal(int, int, QImage, bool)   # serial, petal count, image, is_light
+# ---------------------------------------------------------------- glass
+@functools.lru_cache(maxsize=None)
+def _shape_field(n: int):
+    """Signed distance field of the hub plus n petals."""
+    from . import liquid
+    c = SIZE / 2
+    fields = [liquid.sdf_circle(SIZE, SIZE, c, c, R_HUB)]
+    for i in range(n):
+        a0, a1 = angles(n, i)
+        fields.append(liquid.sdf_ring_sector(SIZE, SIZE, c, c, R_IN, R_OUT, a0, a1, CORNER))
+    return liquid.union(*fields)
 
 
-class _RenderJob(QRunnable):
-    def __init__(self, serial: int, n: int, backdrop):
-        super().__init__()
-        self.serial, self.n, self.backdrop = serial, n, backdrop
-        self.sig = _RenderSig()
+def warm_up():
+    """Compute the usual shapes ahead of time (called on a thread at startup)."""
+    for n in range(1, 13):
+        _shape_field(n)
 
-    def run(self):
-        try:
-            from . import liquid
-            c = SIZE / 2
-            fields = [liquid.sdf_circle(SIZE, SIZE, c, c, R_HUB)]
-            for i in range(self.n):
-                a0, a1 = angles(self.n, i)
-                fields.append(liquid.sdf_ring_sector(SIZE, SIZE, c, c, R_IN, R_OUT, a0, a1, CORNER))
-            sdf = liquid.union(*fields)
-            img, light = liquid.render(self.backdrop, sdf, liquid.GlassStyle())
-            sh = liquid.shadow(sdf, spread=26, opacity=0.42 if light else 0.30, offset=(0, 8))
-            sh.alpha_composite(img)
-            try:
-                self.sig.done.emit(self.serial, self.n, glass.qimage_from_pil(sh), light)
-            except RuntimeError:
-                pass
-        except Exception:  # pragma: no cover - fall back to the painted glass
-            import traceback
-            traceback.print_exc()
+
+def render_glass(backdrop, n: int) -> tuple[QImage, bool]:
+    from . import liquid
+    sdf = _shape_field(n)
+    img, light = liquid.render(backdrop, sdf, liquid.GlassStyle())
+    sh = liquid.shadow(sdf, spread=26, opacity=0.42 if light else 0.30, offset=(0, 8))
+    sh.alpha_composite(img)
+    return glass.qimage_from_pil(sh), light
 
 
 class RadialMenu(QWidget):
@@ -116,7 +115,11 @@ class RadialMenu(QWidget):
         self._raw_backdrop = None                 # PIL image for the liquid renderer
         self.liquid: dict[int, QImage] = {}       # petal count -> rendered glass
         self.is_light = False
-        self._serial = 0
+        self.trigger_label = "Shift"
+        # Near a screen edge the wheel can't be centred on the cursor, so it opens with a petal
+        # already under it. Until the drag has moved WAKE_PX from there, nothing is selected.
+        self._gated = False
+        self._gate: QPointF | None = None
         self.got_drag = False
         self.click_mode = False  # opened from tray/menu instead of a drag
         self._t = 1.0            # pop-in animation 0..1
@@ -141,7 +144,6 @@ class RadialMenu(QWidget):
         tl.setX(min(max(tl.x(), g.left()), g.right() - SIZE))
         tl.setY(min(max(tl.y(), g.top()), g.bottom() - SIZE))
         # snapshot what's underneath *before* we appear
-        self._serial += 1
         self.liquid = {}
         try:
             if sys.platform == "darwin":
@@ -186,6 +188,8 @@ class RadialMenu(QWidget):
         self.hover = -1
         self.got_drag = False
         self.click_mode = paths is not None
+        self._gate = None
+        self._gated = not self.click_mode and self.hit(QPointF(pos - tl)) != -2
         early = []
         if paths is None and sys.platform == "darwin":
             from . import platform_mac
@@ -199,8 +203,7 @@ class RadialMenu(QWidget):
         else:
             self.paths, self.rings, self.ring_names = [], {}, []
             self.hub_text = "Drop here"
-            for n in (4, 7):  # most common rings: render speculatively
-                self._render(n)
+            self._render(4)         # placeholder wheel until the drag tells us the file
         self._t = 0.0
         self._shape()
         self.show()
@@ -226,17 +229,11 @@ class RadialMenu(QWidget):
     def _render(self, n: int):
         if n <= 0 or n in self.liquid or self._raw_backdrop is None:
             return
-        self.liquid[n] = QImage()  # placeholder: in flight
-        job = _RenderJob(self._serial, n, self._raw_backdrop)
-        from .util import keep, release
-        job.sig.done.connect(lambda *a, j=job: (release(j), self._rendered(*a)))
-        QThreadPool.globalInstance().start(keep(job))
-
-    def _rendered(self, serial: int, n: int, img: QImage, light: bool):
-        if serial == self._serial:
-            self.liquid[n] = img
-            self.is_light = light
-            self.update()
+        try:
+            self.liquid[n], self.is_light = render_glass(self._raw_backdrop, n)
+        except Exception:  # pragma: no cover - fall back to the painted glass
+            import traceback
+            traceback.print_exc()
 
     def _load(self, paths: list[str]):
         paths = resolve_shortcuts(paths)
@@ -245,8 +242,7 @@ class RadialMenu(QWidget):
         self.ring_names = list(self.rings)
         self.ring_idx = 0
         self.hub_text = self.describe(paths)
-        for items in self.rings.values():
-            self._render(len(items))
+        self._render(len(self.items))
         self.spring = [0.0] * len(self.items)
         self._shape()
         self.update()
@@ -267,12 +263,15 @@ class RadialMenu(QWidget):
             outer = QPainterPath()
             outer.addEllipse(c, R_OUT + 14, R_OUT + 14)
             path = path.united(outer)       # united, not added: odd-even fill would punch a hole
-        glass.apply_shape(self, path)
+        pill = QPainterPath()
+        pill.addRoundedRect(self._caption_rect(), CAPTION_H / 2, CAPTION_H / 2)
+        glass.apply_shape(self, path.united(pill))
 
     def next_ring(self):
         if len(self.ring_names) > 1:
             self.ring_idx = (self.ring_idx + 1) % len(self.ring_names)
             self.hover = -1
+            self._render(len(self.items))
             self.spring = [0.0] * len(self.items)
             self._swap = 0.0
             self.swap_anim.start()
@@ -331,6 +330,17 @@ class RadialMenu(QWidget):
         rel = (90 + 180.0 / n - ang) % 360
         return int(rel // (360.0 / n)) % n
 
+    def _drag_hit(self, pos: QPointF) -> int:
+        """hit(), but nothing is selected until the drag has really moved (see _gated)."""
+        if self._gated:
+            if self._gate is None:
+                self._gate = QPointF(pos)
+            d = pos - self._gate
+            if math.hypot(d.x(), d.y()) < WAKE_PX:
+                return -1
+            self._gated = False
+        return self.hit(pos)
+
     def _set_hover(self, h: int, pos: QPointF | None = None):
         if pos is not None:
             self.cursor_pos = QPointF(pos)
@@ -352,13 +362,14 @@ class RadialMenu(QWidget):
             e.ignore()
             return
         self.got_drag = True
+        self._drag_hit(e.position())     # remember where the drag came in
         if resolve_shortcuts(paths) != self.paths:
             self._load(paths)
         e.setDropAction(Qt.CopyAction)  # never let a Shift(=move) drop delete the source
         e.accept()
 
     def dragMoveEvent(self, e):
-        self._set_hover(self.hit(e.position()), e.position())
+        self._set_hover(self._drag_hit(e.position()), e.position())
         e.setDropAction(Qt.CopyAction)
         e.accept()
 
@@ -366,7 +377,7 @@ class RadialMenu(QWidget):
         self._set_hover(-1)
 
     def dropEvent(self, e):
-        idx = self.hit(e.position())
+        idx = self._drag_hit(e.position())
         items = self.items
         if 0 <= idx < len(items):
             e.setDropAction(Qt.CopyAction)
@@ -431,7 +442,7 @@ class RadialMenu(QWidget):
 
         items = self.items
         n = len(items)
-        img = self.liquid.get(n) if n else (self.liquid.get(4) or self.liquid.get(7))
+        img = self.liquid.get(n) if n else self.liquid.get(4)
         have_liquid = img is not None and not img.isNull()
 
         if have_liquid:
@@ -452,6 +463,38 @@ class RadialMenu(QWidget):
             self._paint_unsupported(p, c, fg, fg_dim, shadow_col)
 
         self._paint_hub(p, c, fg, fg_dim, shadow_col)
+        if not self.click_mode:
+            self._paint_caption(p)
+
+    # ---- caption: the dragged icon covers the hub, so this text lives below the wheel
+    def _caption(self) -> str:
+        if len(self.ring_names) > 1:
+            other = self.ring_names[(self.ring_idx + 1) % len(self.ring_names)]
+            return f"{self.hub_text} · Tap {self.trigger_label} for {other}"
+        return self.hub_text
+
+    @staticmethod
+    def _caption_font() -> QFont:
+        f = QFont(ui_family(True))
+        f.setPixelSize(12)
+        f.setBold(True)
+        return f
+
+    def _caption_rect(self) -> QRectF:
+        w = QFontMetricsF(self._caption_font()).horizontalAdvance(self._caption()) + 28
+        w = min(w, SIZE - 8)
+        return QRectF((SIZE - w) / 2, SIZE - CAPTION_H - 2, w, CAPTION_H)
+
+    def _paint_caption(self, p: QPainter):
+        text = self._caption()
+        if not text:
+            return
+        r = self._caption_rect()
+        p.setPen(QPen(QColor(255, 255, 255, 70), 1))
+        p.setBrush(QColor(18, 14, 30, 200))
+        p.drawRoundedRect(r, CAPTION_H / 2, CAPTION_H / 2)
+        p.setFont(self._caption_font())
+        self._text(p, r, text, QColor(255, 255, 255), None)
 
     def _paint_unsupported(self, p: QPainter, c: QPointF, fg: QColor, fg_dim: QColor,
                            shadow_col: QColor):
@@ -512,6 +555,8 @@ class RadialMenu(QWidget):
         hov = items[self.hover] if 0 <= self.hover < len(items) else None
         if hov is not None:
             top, sub = hov.label if not hov.glyph else hov.label.title(), hov.hint or ""
+        elif not self.click_mode:
+            return                       # shown in the caption instead
         else:
             ring_name = self.ring_names[self.ring_idx] if self.ring_names else ""
             top = self.hub_text
