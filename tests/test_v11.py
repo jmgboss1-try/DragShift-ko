@@ -126,3 +126,30 @@ def test_liquid_render_shapes():
         assert img.size == (200, 200)
     img, _ = liquid.render(bg, liquid.sdf_circle(200, 200, 100, 100, 50))
     assert img.getpixel((100, 100))[3] == 255 and img.getpixel((2, 2))[3] == 0
+
+
+def test_resting_on_hub_never_flips_ring(monkeypatch):
+    """Dragging from a petal into the middle and staying there must not swap
+    Convert ⇄ Tools by itself (it used to flip every 0.42 s, forever)."""
+    import time
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)   # no GUI libraries
+    from PySide6.QtCore import QPointF
+    from PySide6.QtWidgets import QApplication
+    from dragshift.radial import R_IN, SIZE, Item, RadialMenu
+    app = QApplication.instance() or QApplication([])
+    menu = RadialMenu(lambda paths: {}, lambda paths: "")
+    menu.rings = {"Convert": [Item("PNG")] * 4, "Tools": [Item("Crop")] * 4}
+    menu.ring_names = list(menu.rings)
+    menu.spring = [0.0] * 4
+    hub = QPointF(SIZE / 2, SIZE / 2)
+    petal = QPointF(SIZE / 2 + R_IN + 30, SIZE / 2)
+    menu._set_hover(menu.hit(petal), petal)
+    end = time.monotonic() + 1.2
+    while time.monotonic() < end:
+        menu._set_hover(menu.hit(hub), hub)
+        app.processEvents()
+        time.sleep(0.01)
+        assert menu.ring_idx == 0
+    menu.next_ring()          # tapping Shift still flips
+    assert menu.ring_idx == 1
