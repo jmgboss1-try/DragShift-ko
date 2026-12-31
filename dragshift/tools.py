@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import io
 import math
+import threading
 from pathlib import Path
 from typing import Callable
 
 from PIL import Image
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QColor, QDesktopServices, QFont, QGuiApplication, QImage, QKeySequence,
                            QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QShortcut)
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFrame,
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox,
                                QPushButton, QSlider, QSpinBox, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
-from . import imaging
+from . import imaging, ocr, private
 from .util import ui_family
 from .convert import open_image, open_preview
 from .glass import pil_from_qimage, qimage_from_pil
@@ -787,6 +788,11 @@ class AnnotateWindow(ToolWindow):
 
 
 # ================================================================ REDACT
+class FoundRect(QRectF):
+    """A box the scan proposed (hand-drawn ones are plain QRectF)."""
+    kind = ""
+
+
 class RedactView(ImageView):
     def __init__(self, image: QImage, owner: "RedactWindow"):
         super().__init__(image)
@@ -810,6 +816,12 @@ class RedactView(ImageView):
         if self.cur is not None and self.cur.width() > 2 and self.cur.height() > 2:
             self.rects.append(self.cur)
             self.owner.refresh()
+        elif self.cur is not None:           # a click, not a drag: take that box away
+            for r in reversed(self.rects):
+                if r.contains(self._a):
+                    self.rects = [x for x in self.rects if x is not r]
+                    self.owner.refresh()
+                    break
         self.cur = None
         self.update()
 
@@ -818,6 +830,28 @@ class RedactView(ImageView):
             p.setPen(QPen(QColor("#ff5f6d"), 1.5, Qt.DashLine))
             p.setBrush(QColor(0, 0, 0, 90))
             p.drawRect(self.rect_to_widget(self.cur))
+
+
+class _ScanSig(QObject):
+    done = Signal(object)        # list[private.Hit], or None when it failed
+
+
+SCAN_SIDE = 4000                 # longest side handed to text recognition
+
+
+def _scan(path, sig: _ScanSig):
+    try:
+        im = open_image(path)
+        if im.mode == "RGBA":    # text on a transparent background: put it on white
+            im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im)
+        if max(im.size) > SCAN_SIDE:
+            im.thumbnail((SCAN_SIDE, SCAN_SIDE), Image.LANCZOS)
+        hits = private.find(ocr.recognize(im, literal=True))
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        hits = None
+    sig.done.emit(hits)          # dropped by Qt if the window was closed meanwhile
 
 
 class RedactWindow(ToolWindow):
@@ -831,7 +865,15 @@ class RedactWindow(ToolWindow):
             full = im.size if im.getexif().get(0x0112, 1) not in (5, 6, 7, 8) else im.size[::-1]
         self.k = full[0] / self.base.width
         self.view = RedactView(qimage_from_pil(self.base), self)
+        self.found: list[FoundRect] = []
         self.body.addWidget(self.view, 1)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.hide()
+        self.body.addWidget(self.status)
+        self.chips = QGridLayout()           # one switch per kind of information found
+        self.chips.setSpacing(6)
+        self.body.addLayout(self.chips)
         self.hint = QLabel("Drag over anything you want hidden. It's burned into the pixels — it can't be undone in the copy.")
         self.hint.setObjectName("dim")
         self.body.addWidget(self.hint)
@@ -843,6 +885,54 @@ class RedactWindow(ToolWindow):
         row.addWidget(undo)
         self.body.addLayout(row)
         self.body.addLayout(self.footer("Save", self.save))
+        if ocr.available():
+            self.scan()
+
+    # ---- automatic detection
+    def scan(self):
+        self.primary_btn.setEnabled(False)     # don't let a copy go out before the scan is in
+        self.status.setText("Looking for private info…")
+        self.status.show()
+        path, sig = self.path, _ScanSig()
+        sig.done.connect(self._scanned)
+        threading.Thread(target=_scan, args=(path, sig), daemon=True).start()
+
+    def _scanned(self, hits):
+        self.primary_btn.setEnabled(True)
+        if hits is None:
+            self.status.setText("Couldn't read this picture automatically. Drag over what you want hidden.")
+            return
+        W, H = self.base.size
+        for h in hits:
+            x0, y0, x1, y1 = h.box
+            pad = max(2.0, (y1 - y0) * H * 0.14)
+            r = FoundRect(QRectF(QPointF(x0 * W - pad, y0 * H - pad), QPointF(x1 * W + pad, y1 * H + pad))
+                          .intersected(QRectF(0, 0, W, H)))
+            r.kind = h.kind
+            self.found.append(r)
+        if not self.found:
+            self.status.setText("No private info was found. Check it yourself too, and drag over anything to hide.")
+            return
+        n = len(self.found)
+        text = [f"Hid {n} thing{'s' if n != 1 else ''} that look private. Check before saving."]
+        if any(r.kind == private.KEY for r in self.found):
+            text.append("If this key was ever shared, make a new one too.")
+        self.status.setText(" · ".join(text))
+        self.hint.setText("Drag to hide more · click a box to remove it")
+        kinds = [k for k in private.KINDS if any(r.kind == k for r in self.found)]
+        for i, k in enumerate(kinds):
+            b = QPushButton(f"{k} {sum(r.kind == k for r in self.found)}")
+            b.setCheckable(True)
+            b.setChecked(True)
+            b.toggled.connect(lambda on, k=k: self._toggle_kind(k, on))
+            self.chips.addWidget(b, i // 6, i % 6)
+        self.view.rects = self.found + self.view.rects    # Undo takes hand-drawn boxes first
+        self.refresh()
+
+    def _toggle_kind(self, kind: str, on: bool):
+        rest = [r for r in self.view.rects if getattr(r, "kind", "") != kind]
+        self.view.rects = ([r for r in self.found if r.kind == kind] if on else []) + rest
+        self.refresh()
 
     def _mode(self):
         return ["black", "pixelate", "blur"][self.mode.checkedId()]

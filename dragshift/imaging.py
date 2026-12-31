@@ -372,6 +372,8 @@ def rotate_pdf(src: str | Path, degrees: int = 90) -> Path:
 # ---------------------------------------------------------------- redact
 def redact(im: Image.Image, rects: list[tuple[int, int, int, int]], mode: str = "black") -> Image.Image:
     im = im.copy()
+    # metadata can hold the original again (EXIF thumbnail) or say where it was taken
+    im.info = {k: v for k, v in im.info.items() if k in ("icc_profile", "transparency")}
     for (x0, y0, x1, y1) in rects:
         box = (max(0, min(x0, x1)), max(0, min(y0, y1)),
                min(im.width, max(x0, x1)), min(im.height, max(y0, y1)))
@@ -383,7 +385,9 @@ def redact(im: Image.Image, rects: list[tuple[int, int, int, int]], mode: str = 
             region = im.crop(box)
             if mode == "pixelate":
                 w, h = region.size
-                f = max(8, min(w, h) // 6)
+                side = min(w, h)
+                # a line of text needs coarser blocks than a face, or digits can be worked out again
+                f = max(8, side // 6, min(24, int(side / 2.5)))
                 region = region.resize((max(1, w // f), max(1, h // f)), Image.BILINEAR)
                 region = region.resize((w, h), Image.NEAREST)
             else:  # blur – strong enough that text can't be recovered

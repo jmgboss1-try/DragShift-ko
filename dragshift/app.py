@@ -37,7 +37,7 @@ GLYPHS = {"Compress": "⇲", "Metadata": "ⓘ", "Redact": "▮", "Crop": "⌗", 
           "Merge": "⧉", "Protect": "⚿", "Extract": "⧈", "OCR": "⌕"}
 
 HINTS = {
-    "Compress": "Shrink file size", "Metadata": "View · remove GPS", "Redact": "Hide private info",
+    "Compress": "Shrink file size", "Metadata": "View · remove GPS", "Redact": "Auto-hide private info",
     "Crop": "Trim to a ratio", "Edit": "Light · colour · rotate", "Annotate": "Arrows · text · steps",
     "Add BG": "Gradient backdrop", "Resize": "Change dimensions", "Split": "One PDF per page",
     "Rotate": "Turn pages 90°", "Merge": "Join into one PDF", "Protect": "Add a password",

@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import io
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Callable
 
 from PIL import Image
 
@@ -37,6 +38,8 @@ class Line:
     x1: float
     y1: float
     conf: float = 1.0
+    # locate(a, b) -> normalised box of text[a:b], or None. Only valid on the thread that ran OCR.
+    locate: Callable[[int, int], tuple | None] | None = field(default=None, repr=False, compare=False)
 
 
 # ---------------------------------------------------------------- engines
@@ -137,9 +140,13 @@ def _winocr(im: Image.Image) -> list[Line]:
             rs = [wd.bounding_rect for wd in words]
             x0 = min(r.x for r in rs); y0 = min(r.y for r in rs)
             x1 = max(r.x + r.width for r in rs); y1 = max(r.y + r.height for r in rs)
-            text = " ".join(wd.text for wd in words).strip()
-            if text:
-                out.append(Line(text, x0 / w, y0 / h, x1 / w, y1 / h))
+            text = " ".join(wd.text for wd in words)
+            if text.strip():
+                spans, at = [], 0
+                for wd, r in zip(words, rs):
+                    spans.append((at, at + len(wd.text), r.x / w, r.y / h, (r.x + r.width) / w, (r.y + r.height) / h))
+                    at += len(wd.text) + 1
+                out.append(Line(text, x0 / w, y0 / h, x1 / w, y1 / h, locate=word_locator(spans)))
         return out
 
     try:
@@ -162,14 +169,40 @@ def _cgimage(im: Image.Image):
     return Quartz.CGImageSourceCreateImageAtIndex(src, 0, None)
 
 
-def _vision(im: Image.Image) -> list[Line]:
+def word_locator(spans):
+    """locate() from word boxes [(start, end, x0, y0, x1, y1)]: covers every word it touches."""
+    def locate(a, b):
+        hit = [s for s in spans if s[0] < b and a < s[1]]
+        if not hit:
+            return None
+        return min(s[2] for s in hit), min(s[3] for s in hit), max(s[4] for s in hit), max(s[5] for s in hit)
+    return locate
+
+
+def _vision_locator(cand, lead: int):
+    """`lead`: characters stripped from the front of the candidate's own string."""
+    def locate(a, b):
+        try:
+            res = cand.boundingBoxForRange_error_((a + lead, b - a), None)
+            obs = res[0] if isinstance(res, tuple) else res
+            if obs is None:
+                return None
+            bb = obs.boundingBox()
+            x, y, w, h = bb.origin.x, bb.origin.y, bb.size.width, bb.size.height
+            return (x, 1 - (y + h), x + w, 1 - y) if w > 0 and h > 0 else None
+        except Exception:
+            return None                  # private.span_box estimates instead
+    return locate
+
+
+def _vision(im: Image.Image, literal: bool = False) -> list[Line]:
     import Vision
     cg = _cgimage(im)
 
     def run(langs):
         req = Vision.VNRecognizeTextRequest.alloc().init()
         req.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
-        req.setUsesLanguageCorrection_(True)
+        req.setUsesLanguageCorrection_(not literal)
         if langs:
             req.setRecognitionLanguages_(langs)
         handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(cg, {})
@@ -188,21 +221,24 @@ def _vision(im: Image.Image) -> list[Line]:
         if not cands:
             continue
         c = cands[0]
-        text = str(c.string()).strip()
+        raw = str(c.string())
+        text = raw.strip()
         if not text:
             continue
         bb = obs.boundingBox()       # normalised, origin bottom-left
         x, y, w, h = bb.origin.x, bb.origin.y, bb.size.width, bb.size.height
-        out.append(Line(text, x, 1 - (y + h), x + w, 1 - y, float(c.confidence())))
+        out.append(Line(text, x, 1 - (y + h), x + w, 1 - y, float(c.confidence()),
+                        _vision_locator(c, len(raw) - len(raw.lstrip()))))
     return out
 
 
-def recognize(im: Image.Image) -> list[Line]:
-    """Lines of text in reading order (top to bottom, left to right)."""
+def recognize(im: Image.Image, literal: bool = False) -> list[Line]:
+    """Lines of text in reading order (top to bottom, left to right).
+    literal: don't "correct" towards dictionary words (for numbers, keys and codes)."""
     if engine is not None:
         lines = engine(im)
     elif _vision_ok():
-        lines = _vision(im)
+        lines = _vision(im, literal)
     elif _winocr_ok():
         lines = _winocr(im)
     else:

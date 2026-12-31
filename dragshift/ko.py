@@ -20,7 +20,7 @@ EXACT = {
     "Extract": "이미지 추출",
     # 도구 설명
     "Shrink file size": "용량 줄이기", "View · remove GPS": "위치정보 보기·삭제",
-    "Hide private info": "개인정보 숨기기", "Trim to a ratio": "비율에 맞춰 자르기",
+    "Auto-hide private info": "개인정보 자동 가리기", "Trim to a ratio": "비율에 맞춰 자르기",
     "Light · colour · rotate": "밝기 · 색감 · 회전", "Arrows · text · steps": "화살표 · 글자 · 번호",
     "Gradient backdrop": "그라데이션 배경", "Change dimensions": "가로·세로 변경",
     "One PDF per page": "페이지별로 분리", "Turn pages 90°": "90도 돌리기",
@@ -94,6 +94,16 @@ EXACT = {
     "Rect": "사각형", "Ellipse": "원", "Highlight": "형광펜", "Type, then Enter": "입력 후 Enter",
     "Saving annotations…": "저장 중…",
     # 가리기
+    "Looking for private info…": "개인정보를 찾는 중…",
+    "Couldn't read this picture automatically. Drag over what you want hidden.":
+        "이 사진은 자동으로 읽지 못했어요. 가릴 부분을 직접 드래그하세요.",
+    "No private info was found. Check it yourself too, and drag over anything to hide.":
+        "개인정보를 찾지 못했어요. 직접 한 번 더 확인하고, 가릴 부분이 있으면 드래그하세요.",
+    "If this key was ever shared, make a new one too.": "이미 공유된 키라면 새로 발급받으세요.",
+    "Drag to hide more · click a box to remove it": "드래그하면 더 가리고, 상자를 클릭하면 지워져요",
+    "ID number": "주민등록번호", "Driver licence": "운전면허", "Passport": "여권", "Business no.": "사업자번호",
+    "Phone": "전화번호", "Card": "카드번호", "Account": "계좌번호", "E-mail": "이메일",
+    "Key · password": "키·비밀번호", "Name": "이름", "Address": "주소", "Birth date": "생년월일",
     "Black box": "검은 상자", "Blur": "흐리게", "Pixelate": "모자이크", "Redacting…": "가리는 중…",
     # 배경 추가
     "Background": "배경", "Background colour": "배경 색", "Custom colour": "직접 고르기",
@@ -164,6 +174,13 @@ RULES = [
     (r"Looks good · (\w+) password", r"좋아요 · \1 비밀번호"),
     (r"Output  (.+) px  ·  PNG", r"결과  \1 px  ·  PNG"),
     (r"Max (\d+) px", r"최대 \1 px"),
+    (r"Hid (\d+) things? that look private\. Check before saving\.",
+     r"개인정보로 보이는 \1곳을 가렸어요. 저장하기 전에 확인하세요."),
+    (r"(.+)  ·  (\d+) areas? hidden", r"\1  ·  \2곳 가림"),
+    (r"(\d+) areas? (black boxes|pixelated|blurred)",
+     lambda m: f"{m[1]}곳 " + {"black boxes": "검은 상자", "pixelated": "모자이크", "blurred": "흐리게"}[m[2]]),
+    (r"(ID number|Driver licence|Passport|Business no\.|Phone|Card|Account|E-mail|Key · password|Name|Address|Birth date) (\d+)",
+     lambda m: f"{tr(m[1])} {m[2]}"),
     (r"Press (.+)", r"\1 키를 누르세요"),
     (r"Tap (.+) again", r"\1 키를 한 번 더 누르면"),
     (r"Tap (.+) for (Convert|Tools)", lambda m: f"{m[1]} 한 번 더: {tr(m[2])}"),
