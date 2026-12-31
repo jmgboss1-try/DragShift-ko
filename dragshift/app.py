@@ -21,6 +21,7 @@ from .radial import Item, RadialMenu, warm_up
 from .settings import Settings, SettingsWindow, WelcomeWindow, TRIGGERS
 from .toasts import ToastStack
 from .trigger import DragShiftWatcher
+from . import updates
 from .util import UserError, category, file_size, human_size, keep, release
 
 APP_NAME = "DragShift"
@@ -87,8 +88,9 @@ def friendly_error(e: Exception) -> str:
 
 
 # ---------------------------------------------------------------- icon
-def make_tray_icon() -> QIcon:
-    """macOS menu bar wants a monochrome 'template' image; Windows gets the colour icon."""
+def make_tray_icon(badge: bool = False) -> QIcon:
+    """macOS menu bar wants a monochrome 'template' image; Windows gets the colour icon.
+    badge: a dot in the corner, "an update is waiting"."""
     if not IS_MAC:
         return make_icon()
     pm = QPixmap(44, 44)
@@ -107,6 +109,11 @@ def make_tray_icon() -> QIcon:
         p.setCompositionMode(QPainter.CompositionMode_Clear)
         p.drawEllipse(QPointF(x, y), 2.2, 2.2)
         p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+    if badge:
+        p.setCompositionMode(QPainter.CompositionMode_Clear)   # gap so the dot stands apart
+        p.drawEllipse(QPointF(35, 9), 11, 11)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        p.drawEllipse(QPointF(35, 9), 7.5, 7.5)
     p.end()
     pm.setDevicePixelRatio(2.0)
     icon = QIcon(pm)
@@ -172,6 +179,9 @@ class DragShiftApp(QObject):
         m.addSeparator()
         m.addAction("Settings…", self.open_settings)
         m.addAction("How to use", self.show_welcome)
+        self.act_update = QAction("Check for updates", m)
+        self.act_update.triggered.connect(self.update_clicked)
+        m.addAction(self.act_update)
         m.addAction("Tip the developer ♥", lambda: QDesktopServices.openUrl(QUrl(TIP_URL)))
         m.addSeparator()
         m.addAction(f"Quit {APP_NAME}", self.qapp.quit)
@@ -179,6 +189,57 @@ class DragShiftApp(QObject):
         self.tray.setContextMenu(m)
         self.tray.activated.connect(self._tray_click)
         self.tray.show()
+
+        self.updater = updates.Updater(self)
+        self.updater.available.connect(self._update_available)
+        self.updater.up_to_date.connect(self._up_to_date)
+        self.updater.check_failed.connect(lambda: self.toasts.error(
+            "Couldn't check for updates", "Check your internet connection and try again."))
+        self.updater.install_failed.connect(self._update_failed)
+        self._update_card = None
+        if updates.supported():
+            self.updater.start()
+
+    # ------------------------------------------------------------ updates
+    def update_clicked(self):
+        if not updates.supported():
+            QDesktopServices.openUrl(QUrl(updates.DOWNLOAD_PAGE))
+        elif self.updater.latest:
+            self.install_update()
+        else:
+            self.updater.check(manual=True)
+
+    def _show_update_badge(self, on: bool):
+        self.tray.setIcon(make_tray_icon(badge=on))
+        self.act_update.setText("● Install new update" if on else "Check for updates")
+
+    def _update_available(self, sha: str, manual: bool):
+        self._show_update_badge(True)
+        if manual or self.settings.get("update_seen") != sha:    # one card per version; the dot stays
+            self.settings.set("update_seen", sha)
+            self.toasts.info("A new update is ready", "The app restarts by itself when it's done.",
+                             15000, action=("Update now", self.install_update))
+
+    def _up_to_date(self):
+        self._show_update_badge(False)
+        self.toasts.info("You're up to date", "This is the newest version.")
+
+    def install_update(self):
+        if self.updater.installing or not self.updater.latest:
+            return
+        self.act_update.setText("Updating…")
+        self.act_update.setEnabled(False)
+        self._update_card = self.toasts.new()
+        self._update_card.working("Updating…", "The app restarts by itself when it's done.")
+        self.updater.install()
+
+    def _update_failed(self):
+        self.act_update.setEnabled(True)
+        self._show_update_badge(True)
+        card, self._update_card = self._update_card, None
+        if card in self.toasts.cards:
+            card.dismiss()
+        self.toasts.error("Update didn't finish", "Check your internet connection and try again.")
 
     def trigger_label(self) -> str:
         return dict(TRIGGERS).get(self.settings.get("trigger"), "Shift")
@@ -480,6 +541,8 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(120, lambda: app.queue_files(files))
     elif not app.settings.get("welcomed"):
         QTimer.singleShot(300, app.show_welcome)
+    elif updates.supported() and updates.just_updated():
+        QTimer.singleShot(400, lambda: app.toasts.info("Update complete", "This is the newest version."))
     elif "--quiet" not in argv:
         QTimer.singleShot(400, lambda: app.toasts.info(
             "DragShift is running", f"Drag any file, then press {app.trigger_label()}."))

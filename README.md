@@ -30,6 +30,7 @@
    curl -fsSL https://raw.githubusercontent.com/jmgboss1-try/dragshift-ko/main/install-mac-ko.sh | bash
    ```
 3. `~/Applications/DragShift 한글.app`이 만들어지고 메뉴 막대에 아이콘이 생겨요. 같은 명령을 다시 실행하면 최신 버전으로 업데이트돼요.
+4. 새 버전이 나오면 메뉴 막대 아이콘에 점이 생겨요. 아이콘 → **● 새 업데이트 설치**를 누르면 앱이 알아서 업데이트하고 다시 켜져요.
 
 ## 원본 업데이트 합치기
 

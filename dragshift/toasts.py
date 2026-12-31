@@ -82,6 +82,7 @@ class ToastCard(QWidget):
         self.detail = ""
         self.good = ""
         self.result: Result | None = None
+        self.action: tuple | None = None     # (label, callback): one button on an info card
         self.thumb: QPixmap | None = None
         self.spin = 0.0
         self.hover_btn = -1
@@ -98,6 +99,8 @@ class ToastCard(QWidget):
 
     # ------------------------------------------------------------ state
     def working(self, title: str, detail: str = ""):
+        self.life.stop()
+        self.action = None
         self.state, self.title, self.detail = "working", title, detail
         self.spinner.start()
         self.update()
@@ -196,6 +199,11 @@ class ToastCard(QWidget):
             self.dismiss()
 
     def _act(self, name: str):
+        if self.action and name == self.action[0]:
+            callback = self.action[1]
+            self.dismiss()
+            callback()
+            return
         r = self.result
         if not r:
             return
@@ -302,9 +310,14 @@ class ToastCard(QWidget):
 
         # action buttons
         self.buttons = []
+        names, labels = [], {}
         if self.state == "done" and self.result and self.result.outs:
             names = ["Open", "Show", "Undo"]
             labels = {"Open": "Open", "Show": "Show in folder", "Undo": "Undo"}
+        elif self.state == "info" and self.action:
+            names = [self.action[0]]
+            labels = {self.action[0]: self.action[0]}
+        if names:
             f.setPixelSize(12)
             f.setBold(True)
             p.setFont(f)
@@ -354,8 +367,9 @@ class ToastStack:
             c.relocate(self._slot(i))
 
     # conveniences
-    def info(self, title: str, detail: str, ms: int = 4500) -> ToastCard:
+    def info(self, title: str, detail: str, ms: int = 4500, action: tuple | None = None) -> ToastCard:
         c = self.new()
+        c.action = action
         c.info(title, detail, ms)
         return c
 

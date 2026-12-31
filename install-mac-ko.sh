@@ -15,7 +15,7 @@ echo "=== DragShift 한글판 설치 ==="
 
 # 1) 파이썬 3.10 이상 찾기
 PY=""
-for c in /Library/Frameworks/Python.framework/Versions/3.13/bin/python3.13 \
+for c in "$HOME_DIR/venv/bin/python" /Library/Frameworks/Python.framework/Versions/3.13/bin/python3.13 \
          /usr/local/bin/python3.13 /opt/homebrew/bin/python3.13 python3.13 python3; do
   if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' 2>/dev/null; then
     PY="$(command -v "$c")"; break
@@ -34,9 +34,6 @@ tar -xzf "$TMP/src.tar.gz" -C "$TMP"
 SRC="$(find "$TMP" -maxdepth 1 -type d -iname 'dragshift-ko-*' | head -1)"
 [ -d "$SRC/dragshift" ] || { echo "✗ 내려받은 파일이 이상해요."; exit 1; }
 mkdir -p "$HOME_DIR"
-rm -rf "$HOME_DIR/app"
-mkdir -p "$HOME_DIR/app"
-cp -R "$SRC/dragshift" "$SRC/requirements.txt" "$SRC/LICENSE" "$HOME_DIR/app/"
 
 # 3) 필요한 부품 설치
 if [ ! -x "$HOME_DIR/venv/bin/python" ]; then
@@ -45,7 +42,15 @@ if [ ! -x "$HOME_DIR/venv/bin/python" ]; then
 fi
 echo "→ 필요한 부품 내려받는 중 (처음엔 2~5분 걸려요)"
 "$HOME_DIR/venv/bin/python" -m pip install --quiet --upgrade pip
-"$HOME_DIR/venv/bin/python" -m pip install --quiet -r "$HOME_DIR/app/requirements.txt"
+"$HOME_DIR/venv/bin/python" -m pip install --quiet -r "$SRC/requirements.txt"
+
+# 부품까지 다 준비된 뒤에 앱 코드를 바꿔요 (중간에 실패해도 쓰던 버전이 그대로 남도록)
+rm -rf "$HOME_DIR/app"
+mkdir -p "$HOME_DIR/app"
+cp -R "$SRC/dragshift" "$SRC/requirements.txt" "$SRC/LICENSE" "$HOME_DIR/app/"
+# 설치한 버전(커밋) 기록: 앱의 업데이트 확인이 이걸 최신 버전과 비교해요
+"$HOME_DIR/venv/bin/python" -c 'import sys, tarfile; print(tarfile.open(sys.argv[1]).pax_headers.get("comment", ""))' \
+  "$TMP/src.tar.gz" > "$HOME_DIR/app/COMMIT" || true
 
 # 4) 실행용 앱 만들기
 #    애플 실리콘 맥은 셸 스크립트로 된 앱을 바로 열지 못해서, AppleScript 앱(정식 실행 파일)으로 만듭니다.

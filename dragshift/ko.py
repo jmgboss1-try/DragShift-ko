@@ -33,6 +33,15 @@ EXACT = {
     "Document": "문서", "Windows icon": "윈도우 아이콘", "Legacy web": "옛날 웹 형식",
     "Editable Word": "편집 가능한 워드", "Plain text": "일반 텍스트",
     "Slides · exact look": "파워포인트 · 모양 그대로", "Slides · editable text": "파워포인트 · 글자 수정 가능", "This PDF has no pages.": "페이지가 없는 PDF예요.",
+    # 업데이트
+    "Check for updates": "업데이트 확인", "● Install new update": "● 새 업데이트 설치",
+    "Updating…": "업데이트 중…", "Update now": "지금 업데이트", "Update complete": "업데이트 완료",
+    "A new update is ready": "새 업데이트가 있어요", "You're up to date": "최신 버전이에요",
+    "This is the newest version.": "가장 새로운 버전을 쓰고 있어요.",
+    "The app restarts by itself when it's done.": "끝나면 앱이 저절로 다시 켜져요.",
+    "Couldn't check for updates": "업데이트를 확인하지 못했어요",
+    "Update didn't finish": "업데이트를 끝내지 못했어요",
+    "Check your internet connection and try again.": "인터넷 연결을 확인하고 다시 시도해 주세요.",
     # 메뉴 막대
     "Enabled": "켜기", "Open a file…": "파일 열기…", "Settings…": "설정…", "How to use": "사용법",
     "Tip the developer ♥": "개발자 후원하기 ♥", "Quit DragShift": "DragShift 종료",

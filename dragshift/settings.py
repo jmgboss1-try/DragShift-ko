@@ -23,6 +23,7 @@ DEFAULTS = {
     "pdf_dpi": 200,
     "trigger": "shift",
     "welcomed": False,
+    "update_seen": "",       # commit we already showed a notification for
 }
 
 

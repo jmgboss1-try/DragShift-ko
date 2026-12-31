@@ -209,3 +209,46 @@ def test_glass_is_ready_before_first_paint(menu):
     assert not menu.liquid[9].isNull()
     menu.next_ring()
     assert not menu.liquid[7].isNull()
+
+
+def _wait(app, cond):
+    import time
+    end = time.monotonic() + 5
+    while not cond() and time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+    assert cond()
+
+
+def test_update_check(menu, monkeypatch):
+    from dragshift import updates
+    new, old = "a" * 40, "b" * 40
+    monkeypatch.setattr(updates, "RUNNING", old)
+    up, seen = updates.Updater(), []
+    up.available.connect(lambda sha, manual: seen.append((sha, manual)))
+    up.up_to_date.connect(lambda: seen.append("current"))
+    up.check_failed.connect(lambda: seen.append("failed"))
+    monkeypatch.setattr(updates, "latest_commit", lambda: new)
+    up.check()
+    _wait(menu._test_app, lambda: seen == [(new, False)])
+    assert up.latest == new
+    monkeypatch.setattr(updates, "latest_commit", lambda: old)
+    up.check(manual=True)
+    _wait(menu._test_app, lambda: seen[1:] == ["current"])
+    assert up.latest == ""
+
+    def offline():
+        raise RuntimeError("offline")
+    monkeypatch.setattr(updates, "latest_commit", offline)
+    up.check(manual=True)
+    _wait(menu._test_app, lambda: seen[2:] == ["failed"])
+
+
+def test_just_updated_reports_once(tmp_path, monkeypatch):
+    from dragshift import updates
+    (tmp_path / "app").mkdir()
+    monkeypatch.setattr(updates, "APP_DIR", tmp_path / "app")
+    assert not updates.just_updated()
+    (tmp_path / "app" / "COMMIT").write_text("new\n")
+    (tmp_path / "updating").write_text("old")
+    assert updates.just_updated() and not updates.just_updated()
