@@ -74,17 +74,22 @@ codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 touch "$APP"
 
 # 5) 영어판 종료 후 한글판 실행
+# 맥의 pkill/pgrep은 자기를 실행한 상위 프로그램을 빼고 찾아요. 앱 안의 업데이트 버튼으로 실행하면
+# 그 상위 프로그램이 바로 꺼야 할 앱이라서, ps로 직접 찾습니다.
+ko_pids() { ps -axww -o pid=,command= | awk '/[-]m dragshift/ {print $1}'; }
 echo "→ 영어판 DragShift 종료"
 osascript -e 'quit app "DragShift"' >/dev/null 2>&1 || true
 pkill -x DragShift >/dev/null 2>&1 || true
 sleep 1
 # 이미 켜져 있는 한글판(터미널에서 실행한 것 포함)도 종료
-pkill -f "[-]m dragshift" >/dev/null 2>&1 || true
+for p in $(ko_pids); do kill "$p" 2>/dev/null || true; done
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -z "$(ko_pids)" ] && break; sleep 0.5; done
+for p in $(ko_pids); do kill -9 "$p" 2>/dev/null || true; done
 sleep 1
 echo "→ 한글판 실행"
 open "$APP"
 sleep 4
-if pgrep -f "[-]m dragshift" >/dev/null; then
+if [ -n "$(ko_pids)" ]; then
   echo "✓ 한글판이 실행 중이에요."
 else
   echo "✗ 한글판이 바로 꺼졌어요. 아래 내용을 Claude에게 보내주세요:"

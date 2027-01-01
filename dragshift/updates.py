@@ -57,6 +57,15 @@ def latest_commit() -> str:
     return sha
 
 
+def relaunch():
+    """Open the (new) app once this process is gone."""
+    launcher = os.environ.get("DRAGSHIFT_KO_LAUNCHER", "")
+    app = Path.home() / "Applications" / "DragShift 한글.app"
+    subprocess.Popen(["/bin/bash", "-c", 'sleep 2; open "$1" || exec "$2"', "relaunch", str(app), launcher],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     cwd="/", start_new_session=True)
+
+
 def _marker() -> Path:
     return APP_DIR.parent / "updating"      # outside app/, which the installer replaces
 
@@ -73,23 +82,27 @@ def just_updated() -> bool:
 
 
 def run_installer(sha: str) -> int:
-    """Returns only if the installer stopped early: on success it quits this app."""
+    """Normally never returns on success, because the installer quits this app. Returns 0 if it
+    finished and we are still here; anything else means it failed."""
     # A file, not `bash -c <text>`: the installer runs `pkill -f "[-]m dragshift"`, which would
     # match (and kill) a bash whose command line contains the script itself.
     script = APP_DIR.parent / "update.sh"
     _curl("-o", str(script), f"https://raw.githubusercontent.com/{REPO}/{sha}/install-mac-ko.sh")
     _marker().write_text(RUNNING)
+    code = -1
     env = dict(os.environ, LANG="en_US.UTF-8")
     env.pop("DRAGSHIFT_KO_LAUNCHER", None)
     env.pop("__PYVENV_LAUNCHER__", None)
     try:
         with open(APP_DIR.parent / "update.log", "w", encoding="utf-8") as log:
             # own session, output to a file: it must outlive us, as the installer quits this app
-            return subprocess.Popen(["/bin/bash", str(script)], stdin=subprocess.DEVNULL, stdout=log,
+            code = subprocess.Popen(["/bin/bash", str(script)], stdin=subprocess.DEVNULL, stdout=log,
                                     stderr=subprocess.STDOUT, env=env, cwd="/",
                                     start_new_session=True).wait()
     finally:
-        _marker().unlink(missing_ok=True)
+        if code != 0:
+            _marker().unlink(missing_ok=True)
+    return code
 
 
 class Updater(QObject):
@@ -97,6 +110,7 @@ class Updater(QObject):
     up_to_date = Signal()                # only after a manual check
     check_failed = Signal()              # only after a manual check
     install_failed = Signal()
+    restart_needed = Signal()            # installed, but this old version is still running
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -140,7 +154,11 @@ class Updater(QObject):
 
     def _install(self):
         try:
-            print(f"update: installer stopped with exit code {run_installer(self.latest)}", flush=True)
+            code = run_installer(self.latest)
+            print(f"update: installer ended with exit code {code}", flush=True)
+            if code == 0 and installed_commit() != RUNNING:
+                self.restart_needed.emit()
+                return
         except Exception as e:
             print(f"update failed: {e}", flush=True)
         self.installing = False

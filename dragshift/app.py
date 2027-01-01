@@ -196,6 +196,7 @@ class DragShiftApp(QObject):
         self.updater.check_failed.connect(lambda: self.toasts.error(
             "Couldn't check for updates", "Check your internet connection and try again."))
         self.updater.install_failed.connect(self._update_failed)
+        self.updater.restart_needed.connect(lambda: (updates.relaunch(), self.qapp.quit()))
         self._update_card = None
         if updates.supported():
             self.updater.start()

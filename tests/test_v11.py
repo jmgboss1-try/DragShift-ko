@@ -252,3 +252,29 @@ def test_just_updated_reports_once(tmp_path, monkeypatch):
     (tmp_path / "app" / "COMMIT").write_text("new\n")
     (tmp_path / "updating").write_text("old")
     assert updates.just_updated() and not updates.just_updated()
+
+
+def test_update_restarts_when_the_installer_left_us_running(menu, tmp_path, monkeypatch):
+    """Mac pkill skips its own ancestors, i.e. this app: that looped "update available" forever."""
+    from dragshift import updates
+    (tmp_path / "app").mkdir()
+    monkeypatch.setattr(updates, "APP_DIR", tmp_path / "app")
+    monkeypatch.setattr(updates, "RUNNING", "old")
+
+    def outcome(script):
+        monkeypatch.setattr(updates, "_curl", lambda *a: Path(a[1]).write_text(script))
+        up, seen = updates.Updater(), []
+        up.latest = "new"
+        up.restart_needed.connect(lambda: seen.append("restart"))
+        up.install_failed.connect(lambda: seen.append("failed"))
+        up.install()
+        _wait(menu._test_app, lambda: seen)
+        return seen
+    assert outcome("exit 1") == ["failed"] and not updates.just_updated()
+    assert outcome(f"echo new > '{tmp_path}/app/COMMIT'") == ["restart"]
+    assert updates.just_updated()
+
+
+def test_installer_finds_the_app_without_pkill():
+    text = (Path(__file__).parent.parent / "install-mac-ko.sh").read_text(encoding="utf-8")
+    assert "pkill -f" not in text and "pgrep -f" not in text
