@@ -846,7 +846,16 @@ def _scan(path, sig: _ScanSig):
             im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im)
         if max(im.size) > SCAN_SIDE:
             im.thumbnail((SCAN_SIDE, SCAN_SIDE), Image.LANCZOS)
-        hits = private.find(ocr.recognize(im, literal=True))
+        if max(im.size) < 1600:  # small pictures read much better enlarged
+            k = min(3.0, 2000 / max(im.size))
+            im = im.resize((round(im.width * k), round(im.height * k)), Image.LANCZOS)
+        # read it twice: as-is for numbers and keys, and with word correction for names and labels
+        scans = [ocr.recognize(im, literal=True), ocr.recognize(im)]
+        hits = private.merge(*(private.find(lines) for lines in scans))
+        # counts only, never the text itself: helps to see why something was missed
+        kinds = {k: sum(h.kind == k for h in hits) for k in private.KINDS}
+        print(f"redact scan: {im.width}x{im.height}, {[len(s) for s in scans]} lines, "
+              f"{ {k: n for k, n in kinds.items() if n} }", flush=True)
     except Exception:
         import traceback
         traceback.print_exc()

@@ -203,6 +203,11 @@ def _vision(im: Image.Image, literal: bool = False) -> list[Line]:
         req = Vision.VNRecognizeTextRequest.alloc().init()
         req.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
         req.setUsesLanguageCorrection_(not literal)
+        if literal:
+            try:
+                req.setMinimumTextHeight_(0.004)     # small print on a big scan or screenshot
+            except Exception:
+                pass
         if langs:
             req.setRecognitionLanguages_(langs)
         handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(cg, {})

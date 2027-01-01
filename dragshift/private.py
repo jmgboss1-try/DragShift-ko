@@ -38,7 +38,22 @@ def _clean(s: str) -> str:
 # ---------------------------------------------------------------- numbers
 _S = r"[ \t]?"                      # OCR likes to add a space around separators
 _X = r"[\d*●•xX]"                   # already partly masked numbers get covered too
-RRN = re.compile(rf"(?<!\d)(\d{{2}})(\d{{2}})(\d{{2}}){_S}-?{_S}[0-9*●•xX]{_X}{{6}}(?!\d)")
+# ID number: 6 digits + 7 digits. Forms print one digit per box, so single spaces are allowed anywhere.
+_SIX = r"(?<!\d)(?<!\d[ -])\d(?: ?\d){5}"
+_SEVEN = rf"{_X}(?: ?{_X}){{6}}(?![ -]?\d)"
+RRN_DASH = re.compile(rf"{_SIX} *-{{1,2}} *{_SEVEN}")          # the shape alone is enough, any "date"
+RRN_LOOSE = re.compile(rf"{_SIX} *[._=:·•]? *{_SEVEN}")         # no dash: must start with a real date
+RRN_SHORT = re.compile(rf"{_SIX} *- *{_X}{{6}}(?!\d)")          # one digit lost in reading
+_ID_LABEL = r"(?:주\s*민\s*(?:등\s*록\s*)?번\s*호|외국인\s*등록\s*번호|생년월일\s*/\s*주민번호)"
+RRN_LABELLED = re.compile(rf"{_ID_LABEL}[^\d]{{0,8}}(?P<v>\d(?:[ .-]{{0,2}}{_X}){{5,}})")
+RRN_FRONT = re.compile(rf"(?:^|[^\d-])(?P<v>\d(?: ?\d){{5}}) *-? *$")
+RRN_BACK = re.compile(rf"^ *-? *(?P<v>{_SEVEN})")
+_DIGITISH_ID = str.maketrans("OoQDlI|SsBZz", "00001115582"+"2")
+
+
+def _real_date(six: str) -> bool:
+    d = re.sub(r"\D", "", six)[:6]
+    return len(d) == 6 and 1 <= int(d[2:4]) <= 12 and 1 <= int(d[4:6]) <= 31
 NUMBERS: list[tuple[str, re.Pattern]] = [
     (LICENCE, re.compile(rf"(?<!\d)\d{{2}}{_S}-{_S}\d{{2}}{_S}-{_S}\d{{6}}{_S}-{_S}\d{{2}}(?!\d)")),
     (BUSINESS, re.compile(rf"(?<![\d-])\d{{3}}{_S}-{_S}\d{{2}}{_S}-{_S}\d{{5}}(?![\d-])")),
@@ -128,6 +143,7 @@ DATEISH = re.compile(r"^(?:19|20)\d{2}\s?-\s?\d{1,2}\s?-\s?\d{1,2}$")
 # a label on its own ("성명" in one table cell): the value is in the next cell or the line below
 _END = r"\s*(?:\([^)]{0,12}\))?\s*[:;|]?\s*$"
 LABEL_ONLY = [
+    (ID, re.compile(rf"{_ID_LABEL}{_END}")),
     (NAME, re.compile(rf"(?<![가-힣])(?:{_NAME_LABEL}){_END}")),
     (ADDRESS, re.compile(rf"(?<![가-힣])(?:{_ADDR_LABEL}){_END}")),
     (KEY, re.compile(rf"{_SECRET}{_END}", re.I)),
@@ -152,6 +168,14 @@ def _weight(ch: str) -> float:
     return 1.75 if ord(ch) > 0x2E80 else 1.0
 
 
+def _inside(box: Box, line) -> bool:
+    """Don't trust a position that isn't on the line it came from: that leaves the text readable."""
+    h = line.y1 - line.y0
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return (line.x0 <= cx <= line.x1 and line.y0 - h * 0.3 <= cy <= line.y1 + h * 0.3
+            and box[3] - box[1] > h * 0.3 and box[2] > box[0])
+
+
 def span_box(line, a: int, b: int) -> Box:
     """Where characters a..b of a line are. Uses the OCR engine's own answer when it has one,
     otherwise estimates from character widths and leaves a margin for being wrong."""
@@ -159,7 +183,7 @@ def span_box(line, a: int, b: int) -> Box:
         return line.x0, line.y0, line.x1, line.y1
     if line.locate is not None:
         box = line.locate(a, b)
-        if box is not None:
+        if box is not None and _inside(box, line):
             return box
     w = [_weight(c) for c in line.text]
     total = sum(w) or 1
@@ -188,7 +212,49 @@ def _below(lines, me, gap: float = 1.3):
     return min(below, key=lambda l: l.y0) if below else None
 
 
+def merge(*scans: list[Hit]) -> list[Hit]:
+    """Several readings of one picture: keep everything, drop boxes an earlier one already covers."""
+    out: list[Hit] = []
+    for hits in scans:
+        new = []
+        for h in hits:
+            x0, y0, x1, y1 = h.box
+            area = max(1e-9, (x1 - x0) * (y1 - y0))
+            if not any(max(0, min(x1, o.box[2]) - max(x0, o.box[0])) * max(0, min(y1, o.box[3]) - max(y0, o.box[1]))
+                       > 0.8 * area for o in out):
+                new.append(h)
+        out += new
+    return out
+
+
 # ---------------------------------------------------------------- detection
+def _find_id(lines, texts, i, add):
+    t = texts[i]
+    n = t.translate(_DIGITISH_ID)
+
+    def real(m) -> bool:        # mostly digits before the look-alike letters were swapped in
+        return sum(c.isdigit() or c in "*●•" for c in t[m.start():m.end()]) >= 8
+
+    for rx, check in ((RRN_LABELLED, None), (RRN_DASH, None), (RRN_LOOSE, _real_date), (RRN_SHORT, _real_date)):
+        for m in rx.finditer(n):
+            a, b = m.span("v") if "v" in rx.groupindex else m.span()
+            if (rx is RRN_LABELLED or real(m)) and (check is None or check(n[a:b])):
+                add(ID, i, a, b)
+    # the two halves read as separate pieces: "900101" "-" "1234567"
+    front = RRN_FRONT.search(n)
+    if front:
+        me, h = lines[i], lines[i].y1 - lines[i].y0
+        row = sorted((j for j, l in enumerate(lines) if j != i and l.x0 >= me.x1 - h * 0.3 and l.x0 - me.x1 < h * 4
+                      and min(l.y1, me.y1) - max(l.y0, me.y0) > 0.5 * min(h, l.y1 - l.y0)),
+                     key=lambda j: lines[j].x0)
+        row = [j for j in row if texts[j].strip(" -.")]
+        if row:
+            back = RRN_BACK.search(texts[row[0]].translate(_DIGITISH_ID))
+            if back and ("-" in t[front.end("v"):] or texts[row[0]].lstrip().startswith("-") or _real_date(front["v"])):
+                add(ID, i, *front.span("v"))
+                add(ID, row[0], *back.span("v"))
+
+
 def find(lines) -> list[Hit]:
     texts = [_clean(l.text) for l in lines]
     index = {id(l): i for i, l in enumerate(lines)}
@@ -221,6 +287,7 @@ def find(lines) -> list[Hit]:
         if t.count("<") >= 3 and re.search(r"<<|< <", t):
             whole(PASSPORT, i)              # the two machine-readable lines of a passport
             continue
+        _find_id(lines, texts, i, add)
         for m in EMAIL_RE.finditer(t):
             # "user:password@host" belongs to the key rule below
             if not t[:m.start()].endswith(":") or "://" not in t[:m.start()]:
@@ -236,9 +303,6 @@ def find(lines) -> list[Hit]:
                 add(KEY, i, *m.span())
 
         n = t.translate(_DIGITISH)
-        for m in RRN.finditer(n):
-            if 1 <= int(m[2]) <= 12 and 1 <= int(m[3]) <= 31:
-                add(ID, i, *m.span())
         for m in CARD_RE.finditer(n):
             digits = re.sub(r"\D", "", m[0])
             if not m[0].isdigit() or luhn(digits):
@@ -299,6 +363,9 @@ def find(lines) -> list[Hit]:
             elif kind == KEY:
                 if len(v) >= 4 and not re.search(r"[가-힣]", v):
                     whole(KEY, j)
+            elif kind == ID:
+                if len(re.findall(_X, v)) >= 6:
+                    whole(ID, j)
             elif kind == ACCOUNT:
                 m = ACCOUNT_RE.search(v.translate(_DIGITISH))
                 if m:

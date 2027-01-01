@@ -18,7 +18,10 @@ def kinds(*texts):
 
 @pytest.mark.parametrize("text,kind", [
     ("900101-1234567", P.ID), ("주민번호 900101 - 1234567", P.ID), ("9OO1O1-1234567", P.ID),
-    ("900101-1******", P.ID), ("9001011234567", P.ID), ("900101–2345678", P.ID),
+    ("123456-1234567", P.ID), ("000000-0000000", P.ID), ("주민등록번호 123456-1234567", P.ID), ("주민번호: 9001011", P.ID),
+    ("9 0 0 1 0 1 - 1 2 3 4 5 6 7", P.ID), ("900101 - 1 234567", P.ID), ("900101.1234567", P.ID), ("900101_1234567", P.ID),
+    ("900101·1234567", P.ID), ("9001O1-I23456B", P.ID), ("900101--1234567", P.ID), ("900101-123456", P.ID),
+    ("900101 1234567", P.ID), ("900101-1******", P.ID), ("9001011234567", P.ID), ("900101–2345678", P.ID),
     ("010-1234-5678", P.PHONE), ("Tel. 01012345678", P.PHONE), ("+82 10-1234-5678", P.PHONE),
     ("010 1234 5678", P.PHONE), ("02-123-4567", P.PHONE), ("(031) 123-4567", P.PHONE), ("010.1234.5678", P.PHONE),
     ("4111 1111 1111 1111", P.CARD), ("4111-1111-1111-1111", P.CARD), ("1234-****-****-5678", P.CARD),
@@ -46,7 +49,7 @@ def test_finds(text, kind):
     "1735600000000", "비밀번호: 입력하세요", "비밀번호를 잊으셨나요?", "주소 변경 안내", "이름을 입력하세요", "파일이름 변경",
     "사장님 안녕하세요", "고객님 감사합니다", "상품명 서울우유 1000ml", "서울 날씨 맑음", "IMG_8152.jpg", "운영시간 09:00-18:00",
     "1588-1234", "https://example.com/some/long/path/index.html", "가격 12,000 - 15,000", "대표 메뉴 짜장면 7000원",
-    "3d2e1f0eb329bf2fc1f5e62fa1ae57016302b478",
+    "20261231-1234567", "123456-04", "위도 375665.1269780", "3d2e1f0eb329bf2fc1f5e62fa1ae57016302b478",
 ])
 def test_leaves_alone(text):
     assert kinds(text) == []
@@ -58,6 +61,23 @@ def test_label_in_one_cell_value_in_the_next():
           Line("101동 1001호 (역삼동)", .3, .25, .6, .29), Line("비밀번호", .1, .4, .2, .44),
           Line("qwer1234", .1, .45, .25, .49), Line("연락처", .1, .6, .2, .64)]
     assert sorted(h.kind for h in P.find(ls)) == sorted([P.NAME, P.ADDRESS, P.ADDRESS, P.KEY])
+
+
+def test_id_number_read_in_pieces():
+    assert [h.kind for h in P.find([Line("900101", .1, .1, .2, .14), Line("-1234567", .22, .1, .4, .14)])] == [P.ID] * 2
+    assert [h.kind for h in P.find([Line("900101", .1, .1, .2, .14), Line("-", .21, .1, .22, .14),
+                                    Line("1234567", .23, .1, .4, .14)])] == [P.ID] * 2
+    assert [h.kind for h in P.find([Line("주민등록번호", .1, .1, .2, .14), Line("900101-1", .3, .1, .4, .14)])] == [P.ID]
+
+
+def test_wrong_position_from_the_engine_is_not_trusted():
+    h = P.find([Line("번호 900101-1234567", .1, .1, .5, .14, locate=lambda a, b: (.9, .9, .95, .95))])[0]
+    assert h.box[0] < .25 and h.box[2] == .5 and h.box[1] == .1
+
+
+def test_merge_keeps_what_either_reading_found():
+    a, b, c = P.Hit(P.ID, (.1, .1, .5, .2)), P.Hit(P.ID, (.11, .1, .5, .2)), P.Hit(P.NAME, (.1, .4, .3, .5))
+    assert P.merge([a], [b, c]) == [a, c]
 
 
 def test_id_card_name_without_label():
