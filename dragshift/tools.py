@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox,
                                QPushButton, QSlider, QSpinBox, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
-from . import imaging, ocr, private
+from . import imaging, ocr, pdf_redact, private
 from .util import ui_family
 from .convert import open_image, open_preview
 from .glass import pil_from_qimage, qimage_from_pil
@@ -869,10 +869,7 @@ class RedactWindow(ToolWindow):
 
     def __init__(self, path, notify):
         super().__init__("Redact", path, notify)
-        self.base = open_preview(path, 1400)
-        with Image.open(path) as im:
-            full = im.size if im.getexif().get(0x0112, 1) not in (5, 6, 7, 8) else im.size[::-1]
-        self.k = full[0] / self.base.width
+        self._open()
         self.view = RedactView(qimage_from_pil(self.base), self)
         self.found: list[FoundRect] = []
         self.body.addWidget(self.view, 1)
@@ -886,14 +883,27 @@ class RedactWindow(ToolWindow):
         self.hint = QLabel("Drag over anything you want hidden. It's burned into the pixels — it can't be undone in the copy.")
         self.hint.setObjectName("dim")
         self.body.addWidget(self.hint)
-        row, self.mode = toggle_row(self.MODES)
-        self.mode.idClicked.connect(lambda _: self.refresh())
+        row = self._controls()
         undo = QPushButton("Undo")
         undo.clicked.connect(self.undo)
         QShortcut(QKeySequence.Undo, self, activated=self.undo)
         row.addWidget(undo)
         self.body.addLayout(row)
         self.body.addLayout(self.footer("Save", self.save))
+        self._ready()
+
+    def _open(self):
+        self.base = open_preview(self.path, 1400)
+        with Image.open(self.path) as im:
+            full = im.size if im.getexif().get(0x0112, 1) not in (5, 6, 7, 8) else im.size[::-1]
+        self.k = full[0] / self.base.width
+
+    def _controls(self) -> QHBoxLayout:
+        row, self.mode = toggle_row(self.MODES)
+        self.mode.idClicked.connect(lambda _: self.refresh())
+        return row
+
+    def _ready(self):
         if ocr.available():
             self.scan()
 
@@ -911,17 +921,28 @@ class RedactWindow(ToolWindow):
         if hits is None:
             self.status.setText("Couldn't read this picture automatically. Drag over what you want hidden.")
             return
-        W, H = self.base.size
+        self.found = self._rects(hits, *self.base.size)
+        if self._announce():
+            self.view.rects = self.found + self.view.rects    # Undo takes hand-drawn boxes first
+            self.refresh()
+
+    @staticmethod
+    def _rects(hits, W: int, H: int, margin: float = 0.14) -> list[FoundRect]:
+        out = []
         for h in hits:
             x0, y0, x1, y1 = h.box
-            pad = max(2.0, (y1 - y0) * H * 0.14)
+            pad = max(2.0, (y1 - y0) * H * margin)
             r = FoundRect(QRectF(QPointF(x0 * W - pad, y0 * H - pad), QPointF(x1 * W + pad, y1 * H + pad))
                           .intersected(QRectF(0, 0, W, H)))
             r.kind = h.kind
-            self.found.append(r)
+            out.append(r)
+        return out
+
+    def _announce(self) -> bool:
+        """Say what self.found holds and add a switch per kind."""
         if not self.found:
             self.status.setText("No private info was found. Check it yourself too, and drag over anything to hide.")
-            return
+            return False
         n = len(self.found)
         text = [f"Hid {n} thing{'s' if n != 1 else ''} that look private. Check before saving."]
         if any(r.kind == private.KEY for r in self.found):
@@ -935,8 +956,7 @@ class RedactWindow(ToolWindow):
             b.setChecked(True)
             b.toggled.connect(lambda on, k=k: self._toggle_kind(k, on))
             self.chips.addWidget(b, i // 6, i % 6)
-        self.view.rects = self.found + self.view.rects    # Undo takes hand-drawn boxes first
-        self.refresh()
+        return True
 
     def _toggle_kind(self, kind: str, on: bool):
         rest = [r for r in self.view.rects if getattr(r, "kind", "") != kind]
@@ -970,6 +990,185 @@ class RedactWindow(ToolWindow):
         def work():
             return [imaging.save_like(imaging.redact(open_image(path), boxes, mode), path, "Redacted")]
         self.run(work, "Redacting…", f"{len(boxes)} area{'s' if len(boxes) != 1 else ''} {label}")
+
+
+class _PdfScanSig(QObject):
+    page = Signal(int)           # pages finished so far
+    done = Signal(object)        # {page: [private.Hit]}, or None when it failed
+
+
+def _scan_pdf(path, password: str, stop: threading.Event, sig: _PdfScanSig):
+    try:
+        doc = pdf_redact.open_doc(path, password)
+        try:
+            hits = {}
+            for i in range(doc.page_count):
+                if stop.is_set():
+                    return
+                hits[i] = pdf_redact.scan_page(doc, i)
+                sig.page.emit(i + 1)
+            # counts only, never the text itself
+            print(f"redact scan: pdf, {doc.page_count} page(s), {sum(map(len, hits.values()))} found", flush=True)
+        finally:
+            with pdf_redact.LOCK:
+                doc.close()
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        hits = None
+    sig.done.emit(hits)
+
+
+class PdfRedactWindow(RedactWindow):
+    """The same tool for PDFs: one page at a time, always black boxes, content really removed."""
+    SIDE = 1400
+
+    def _open(self):
+        self.doc, self.password, self.pno = None, "", 0
+        self.stop = threading.Event()
+        self.boxes: dict[int, list[QRectF]] = {}          # page -> boxes in preview pixels
+        self.found_on: dict[int, list[FoundRect]] = {}
+        self.base = Image.new("RGB", (1000, 1400), "white")
+        self.k = 1.0
+        try:
+            self.doc = pdf_redact.open_doc(self.path)
+        except pdf_redact.NeedsPassword:
+            pass
+
+    def _controls(self) -> QHBoxLayout:
+        self.hint.setText("Drag over anything you want hidden. It is removed from the file, not just covered.")
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.prev_btn, self.next_btn = QPushButton("‹ Previous"), QPushButton("Next ›")
+        self.page_label = QLabel()
+        self.prev_btn.clicked.connect(lambda: self.go(self.pno - 1))
+        self.next_btn.clicked.connect(lambda: self.go(self.pno + 1))
+        QShortcut(QKeySequence(Qt.Key_PageUp), self, activated=lambda: self.go(self.pno - 1))
+        QShortcut(QKeySequence(Qt.Key_PageDown), self, activated=lambda: self.go(self.pno + 1))
+        for w in (self.prev_btn, self.page_label, self.next_btn):
+            row.addWidget(w)
+        self.pw = QLineEdit()
+        self.pw.setEchoMode(QLineEdit.Password)
+        self.pw.setPlaceholderText("Password")
+        self.pw.setFixedWidth(180)
+        self.pw_btn = QPushButton("Unlock")
+        self.pw_btn.clicked.connect(self._unlock)
+        self.pw.returnPressed.connect(self._unlock)
+        row.addWidget(self.pw)
+        row.addWidget(self.pw_btn)
+        row.addStretch(1)
+        return row
+
+    def _ready(self):
+        locked = self.doc is None
+        for w in (self.pw, self.pw_btn):
+            w.setVisible(locked)
+        for w in (self.prev_btn, self.page_label, self.next_btn):
+            w.setVisible(not locked)
+        self.view.setEnabled(not locked)
+        self.primary_btn.setEnabled(not locked)
+        if locked:
+            self.status.setText("This PDF is locked. Enter its password to open it here.")
+            self.status.show()
+            self.pw.setFocus()
+            return
+        self._show_page()
+        self.scan()
+
+    def _unlock(self):
+        if self.doc is not None:
+            return
+        try:
+            self.doc = pdf_redact.open_doc(self.path, self.pw.text())
+        except pdf_redact.NeedsPassword:
+            self.status.setText("That password doesn't open this PDF.")
+            return
+        self.password = self.pw.text()
+        self.pw.clear()
+        self._ready()
+
+    # ---- pages
+    def go(self, pno: int):
+        if self.doc is None or not 0 <= pno < self.doc.page_count or pno == self.pno:
+            return
+        self.boxes[self.pno] = self.view.rects
+        self.pno = pno
+        self._show_page()
+
+    def _show_page(self):
+        self.base = pdf_redact.preview(self.doc, self.pno, self.SIDE)
+        self.view.rects = self.boxes.get(self.pno, [])
+        self.view.cur = None
+        self.refresh()
+
+    def _mode(self):
+        return "black"
+
+    def refresh(self):
+        if self.doc is None:
+            return
+        self.boxes[self.pno] = self.view.rects
+        self.view.set_image(qimage_from_pil(imaging.redact(self.base, self._boxes(1.0), "black")))
+        n, total = len(self.view.rects), sum(map(len, self.boxes.values()))
+        last = self.doc.page_count
+        self.page_label.setText(f"Page {self.pno + 1} / {last} · {n} hidden")
+        self.prev_btn.setEnabled(self.pno > 0)
+        self.next_btn.setEnabled(self.pno < last - 1)
+        self.subtitle.setText(f"{self.path.name}  ·  {total} area{'s' if total != 1 else ''} hidden" if total
+                              else self.path.name)
+
+    # ---- automatic detection
+    def scan(self):
+        self.primary_btn.setEnabled(False)
+        total = self.doc.page_count
+        self.status.setText("Looking for private info…")
+        self.status.show()
+        sig = _PdfScanSig()
+        sig.page.connect(lambda i: self.status.setText(f"Looking for private info… page {i} of {total}"))
+        sig.done.connect(self._scanned)
+        threading.Thread(target=_scan_pdf, args=(self.path, self.password, self.stop, sig), daemon=True).start()
+
+    def _scanned(self, hits):
+        self.primary_btn.setEnabled(True)
+        if hits is None:
+            self.status.setText("Couldn't read this PDF automatically. Drag over what you want hidden.")
+            return
+        self.boxes[self.pno] = self.view.rects
+        for p, hs in hits.items():
+            self.found_on[p] = self._rects(hs, *pdf_redact.page_size(self.doc, p, self.SIDE), margin=0.04)
+            self.boxes[p] = self.found_on[p] + self.boxes.get(p, [])
+        self.found = [r for rs in self.found_on.values() for r in rs]
+        if self._announce() and not self.boxes[self.pno]:
+            self.pno = next(p for p, rs in self.found_on.items() if rs)    # start where there's something to check
+        if not ocr.available():
+            self.status.setText(self.status.text() + " · " + "Scanned pages can't be read on this computer.")
+        self._show_page()
+
+    def _toggle_kind(self, kind: str, on: bool):
+        self.boxes[self.pno] = self.view.rects
+        for p in range(self.doc.page_count):
+            rest = [r for r in self.boxes.get(p, []) if getattr(r, "kind", "") != kind]
+            self.boxes[p] = ([r for r in self.found_on.get(p, []) if r.kind == kind] if on else []) + rest
+        self.view.rects = self.boxes[self.pno]
+        self.refresh()
+
+    def save(self):
+        self.boxes[self.pno] = self.view.rects
+        norm = {}
+        for p, rs in self.boxes.items():
+            if rs:
+                W, H = pdf_redact.page_size(self.doc, p, self.SIDE)
+                norm[p] = [(r.left() / W, r.top() / H, r.right() / W, r.bottom() / H) for r in rs]
+        if not norm:
+            self.close()
+            return
+        n, path, password = sum(map(len, norm.values())), self.path, self.password
+        self.run(lambda: [pdf_redact.redact(path, norm, password)], "Redacting…",
+                 f"{n} area{'s' if n != 1 else ''} black boxes")
+
+    def closeEvent(self, e):
+        self.stop.set()
+        super().closeEvent(e)
 
 
 # ================================================================ EDIT

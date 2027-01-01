@@ -236,10 +236,11 @@ def _find_id(lines, texts, i, add):
         return sum(c.isdigit() or c in "*●•" for c in t[m.start():m.end()]) >= 8
 
     for rx, check in ((RRN_LABELLED, None), (RRN_DASH, None), (RRN_LOOSE, _real_date), (RRN_SHORT, _real_date)):
-        for m in rx.finditer(n):
-            a, b = m.span("v") if "v" in rx.groupindex else m.span()
-            if (rx is RRN_LABELLED or real(m)) and (check is None or check(n[a:b])):
-                add(ID, i, a, b)
+        for s in (t, n):        # as written first: "ID 900101-…" must not become "10 900101-…"
+            for m in rx.finditer(s):
+                a, b = m.span("v") if "v" in rx.groupindex else m.span()
+                if (rx is RRN_LABELLED or real(m)) and (check is None or check(s[a:b])):
+                    add(ID, i, a, b)
     # the two halves read as separate pieces: "900101" "-" "1234567"
     front = RRN_FRONT.search(n)
     if front:
@@ -303,13 +304,14 @@ def find(lines) -> list[Hit]:
                 add(KEY, i, *m.span())
 
         n = t.translate(_DIGITISH)
-        for m in CARD_RE.finditer(n):
-            digits = re.sub(r"\D", "", m[0])
-            if not m[0].isdigit() or luhn(digits):
-                add(CARD, i, *m.span())
-        for kind, rx in NUMBERS:
-            for m in rx.finditer(n):
-                add(kind, i, *m.span())
+        for s in (t, n):
+            for m in CARD_RE.finditer(s):
+                digits = re.sub(r"\D", "", m[0])
+                if not m[0].isdigit() or luhn(digits):
+                    add(CARD, i, *m.span())
+            for kind, rx in NUMBERS:
+                for m in rx.finditer(s):
+                    add(kind, i, *m.span())
         for m in re.finditer(r"(?<![A-Za-z\d])[MSRODG](?:\d{8}|\d{3}[A-Z]\d{4})(?![A-Za-z\d])", t):
             add(PASSPORT, i, *m.span())
         if re.search(r"생\s*년\s*월\s*일|birth", t, re.I):

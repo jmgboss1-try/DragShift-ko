@@ -99,6 +99,16 @@ EXACT = {
         "이 사진은 자동으로 읽지 못했어요. 가릴 부분을 직접 드래그하세요.",
     "No private info was found. Check it yourself too, and drag over anything to hide.":
         "개인정보를 찾지 못했어요. 직접 한 번 더 확인하고, 가릴 부분이 있으면 드래그하세요.",
+    "Drag over anything you want hidden. It is removed from the file, not just covered.":
+        "가릴 부분을 드래그하세요. 덮는 게 아니라 파일에서 완전히 지워요.",
+    "‹ Previous": "‹ 이전", "Next ›": "다음 ›", "Unlock": "열기",
+    "This PDF is locked. Enter its password to open it here.": "암호가 걸린 PDF예요. 비밀번호를 입력하면 열려요.",
+    "That password doesn't open this PDF.": "비밀번호가 맞지 않아요.",
+    "Couldn't read this PDF automatically. Drag over what you want hidden.":
+        "이 PDF는 자동으로 읽지 못했어요. 가릴 부분을 직접 드래그하세요.",
+    "Scanned pages can't be read on this computer.": "이 컴퓨터에서는 스캔한 페이지를 읽을 수 없어요.",
+    "Something could still be read under a box, so nothing was saved.":
+        "가린 곳에 읽을 수 있는 내용이 남아서 저장하지 않았어요.",
     "If this key was ever shared, make a new one too.": "이미 공유된 키라면 새로 발급받으세요.",
     "Drag to hide more · click a box to remove it": "드래그하면 더 가리고, 상자를 클릭하면 지워져요",
     "ID number": "주민등록번호", "Driver licence": "운전면허", "Passport": "여권", "Business no.": "사업자번호",
@@ -176,6 +186,8 @@ RULES = [
     (r"Max (\d+) px", r"최대 \1 px"),
     (r"Hid (\d+) things? that look private\. Check before saving\.",
      r"개인정보로 보이는 \1곳을 가렸어요. 저장하기 전에 확인하세요."),
+    (r"Looking for private info… page (\d+) of (\d+)", r"개인정보를 찾는 중… \2쪽 중 \1쪽"),
+    (r"Page (\d+) / (\d+) · (\d+) hidden", r"\1 / \2쪽 · \3곳 가림"),
     (r"(.+)  ·  (\d+) areas? hidden", r"\1  ·  \2곳 가림"),
     (r"(\d+) areas? (black boxes|pixelated|blurred)",
      lambda m: f"{m[1]}곳 " + {"black boxes": "검은 상자", "pixelated": "모자이크", "blurred": "흐리게"}[m[2]]),

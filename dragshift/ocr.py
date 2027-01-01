@@ -248,6 +248,10 @@ def recognize(im: Image.Image, literal: bool = False) -> list[Line]:
         lines = _winocr(im)
     else:
         raise UserError("Text recognition isn't available on this computer yet.")
+    return reading_order(lines)
+
+
+def reading_order(lines: list[Line]) -> list[Line]:
     if not lines:
         return []
     h = sorted(l.y1 - l.y0 for l in lines)[len(lines) // 2] or 0.01

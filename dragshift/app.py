@@ -49,7 +49,7 @@ FORMAT_HINTS = {"JPG": "Small, universal", "PNG": "Lossless · transparency", "W
                 "DOCX": "Editable Word", "PPTX": "Slides · exact look", "PPTX ✎": "Slides · editable text", "TXT": "Plain text"}
 
 IMAGE_TOOLS = ["Compress", "Resize", "Crop", "Edit", "Annotate", "Redact", "Add BG", "Metadata"]
-PDF_TOOLS = ["Compress", "Split", "Rotate", "Protect", "Extract", "Metadata"]
+PDF_TOOLS = ["Compress", "Split", "Rotate", "Protect", "Redact", "Extract", "Metadata"]
 
 
 # ---------------------------------------------------------------- background jobs
@@ -343,6 +343,12 @@ class DragShiftApp(QObject):
                 self.submit("tool:Merge", paths, lambda: [imaging.merge_pdfs(paths)], "Merging…")
             elif name == "Metadata":
                 self.open_window(tools.MetadataWindow(paths[0], self.notify, is_pdf=True))
+            elif name == "Redact":
+                try:
+                    self.open_window(tools.PdfRedactWindow(paths[0], self.notify))
+                except Exception as e:  # noqa: BLE001
+                    traceback.print_exc()
+                    self.toasts.error(f"Couldn't open {name}", friendly_error(e))
             elif name == "Protect":
                 self.open_window(tools.ProtectWindow(paths[0], self.notify))
             else:
